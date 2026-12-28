@@ -88,6 +88,7 @@ private fun App() {
     var estado by rememberSaveable { mutableStateOf("") }
     var tempos by rememberSaveable { mutableStateOf("") }
     var ocupado by remember { mutableStateOf(false) }
+    var bloqueada by remember { mutableStateOf(prefs.getBoolean("bloqueada", false)) }
     val ambito = rememberCoroutineScope()
     val vibrar = LocalHapticFeedback.current
 
@@ -130,6 +131,28 @@ private fun App() {
         }
     }
 
+    fun mudarBloqueio(bloquear: Boolean) {
+        if (ocupado) return
+        ocupado = true
+        estado = if (bloquear) "A bloquear…" else "A desbloquear…"
+        ambito.launch {
+            val resposta = enviar(canal, if (bloquear) "#bloquear" else "#desbloquear") {
+                vibrar.performHapticFeedback(HapticFeedbackType.LongPress)
+                estado = "À espera do PC de casa…"
+            }
+            if (resposta.startsWith("TV ")) {
+                bloqueada = bloquear
+                prefs.edit().putBoolean("bloqueada", bloquear).apply()
+                estado = resposta
+            } else if (resposta.startsWith("Chegou") || resposta.startsWith("Não chegou")) {
+                estado = "O PC ainda tem o programa antigo. Troca o tempo_apps_tv.pyw."
+            } else {
+                estado = resposta
+            }
+            ocupado = false
+        }
+    }
+
     if (canal.isEmpty() || definicoes) {
         BackHandler(enabled = canal.isNotEmpty()) { definicoes = false }
         Definicoes(
@@ -165,6 +188,8 @@ private fun App() {
             tempos = tempos,
             perguntarTempos = ::perguntarTempos,
             abrirDefinicoes = { estado = ""; definicoes = true },
+            bloqueada = bloqueada,
+            mudarBloqueio = ::mudarBloqueio,
         )
     }
 }
@@ -186,7 +211,10 @@ private fun Principal(
     tempos: String,
     perguntarTempos: () -> Unit,
     abrirDefinicoes: () -> Unit,
+    bloqueada: Boolean,
+    mudarBloqueio: (Boolean) -> Unit,
 ) {
+    var confirmar by rememberSaveable { mutableStateOf(false) }
     // null = fechado, -1 = nova frase, 0.. = a editar essa frase
     var editar by rememberSaveable { mutableStateOf<Int?>(null) }
     val total = if (rascunho.isBlank()) 0 else assinar(rascunho, assinatura).length
@@ -247,6 +275,32 @@ private fun Principal(
                     modifier = Modifier.weight(1f).height(48.dp),
                 ) { Text("Partilhar") }
             }
+        }
+
+        if (bloqueada) {
+            Button(
+                onClick = { mudarBloqueio(false) },
+                enabled = !ocupado,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Desbloquear TV") }
+        } else {
+            OutlinedButton(
+                onClick = { confirmar = true },
+                enabled = !ocupado,
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) { Text("Bloquear TV") }
+        }
+        if (confirmar) {
+            AlertDialog(
+                onDismissRequest = { confirmar = false },
+                title = { Text("Bloquear a TV?") },
+                text = { Text("A TV desliga-se e volta a desligar-se sempre que a ligarem, até desbloqueares.") },
+                confirmButton = {
+                    TextButton(onClick = { confirmar = false; mudarBloqueio(true) }) { Text("Bloquear") }
+                },
+                dismissButton = { TextButton(onClick = { confirmar = false }) { Text("Cancelar") } },
+            )
         }
 
         Text(
