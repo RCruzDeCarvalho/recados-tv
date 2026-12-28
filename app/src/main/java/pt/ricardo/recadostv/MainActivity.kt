@@ -1,6 +1,7 @@
 package pt.ricardo.recadostv
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -229,6 +230,23 @@ private fun Principal(
                 color = MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(tempos, Modifier.padding(16.dp)) }
+            val contexto = LocalContext.current
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { mandar("#tempos-tv") {} },
+                    enabled = !ocupado,
+                    modifier = Modifier.weight(1f).height(48.dp),
+                ) { Text("Mostrar na TV") }
+                OutlinedButton(
+                    onClick = {
+                        val envio = Intent(Intent.ACTION_SEND)
+                            .setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, tempos)
+                        contexto.startActivity(Intent.createChooser(envio, "Partilhar tempos"))
+                    },
+                    modifier = Modifier.weight(1f).height(48.dp),
+                ) { Text("Partilhar") }
+            }
         }
 
         Text(
