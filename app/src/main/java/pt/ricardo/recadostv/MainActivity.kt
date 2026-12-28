@@ -85,6 +85,7 @@ private fun App() {
     var definicoes by rememberSaveable { mutableStateOf(false) }
     var rascunho by rememberSaveable { mutableStateOf("") }
     var estado by rememberSaveable { mutableStateOf("") }
+    var tempos by rememberSaveable { mutableStateOf("") }
     var ocupado by remember { mutableStateOf(false) }
     val ambito = rememberCoroutineScope()
     val vibrar = LocalHapticFeedback.current
@@ -103,6 +104,26 @@ private fun App() {
                 vibrar.performHapticFeedback(HapticFeedbackType.LongPress)
                 estado = "Enviada. À espera do PC de casa…"
                 depois()
+            }
+            ocupado = false
+        }
+    }
+
+    fun perguntarTempos() {
+        if (ocupado) return
+        ocupado = true
+        estado = "A perguntar ao PC…"
+        ambito.launch {
+            val resposta = enviar(canal, "#tempos") { estado = "À espera do PC de casa…" }
+            when {
+                resposta.startsWith("Hoje") -> {
+                    tempos = resposta
+                    estado = ""
+                }
+                // Um script antigo trata o pedido como um recado e responde sobre a TV
+                resposta.startsWith("Chegou") || resposta.startsWith("Não chegou") ->
+                    estado = "O PC ainda tem o programa antigo. Troca o tempo_apps_tv.pyw."
+                else -> estado = resposta
             }
             ocupado = false
         }
@@ -140,6 +161,8 @@ private fun App() {
             estado = estado,
             ocupado = ocupado,
             mandar = ::mandar,
+            tempos = tempos,
+            perguntarTempos = ::perguntarTempos,
             abrirDefinicoes = { estado = ""; definicoes = true },
         )
     }
@@ -159,6 +182,8 @@ private fun Principal(
     estado: String,
     ocupado: Boolean,
     mandar: (String, () -> Unit) -> Unit,
+    tempos: String,
+    perguntarTempos: () -> Unit,
     abrirDefinicoes: () -> Unit,
 ) {
     // null = fechado, -1 = nova frase, 0.. = a editar essa frase
@@ -192,6 +217,19 @@ private fun Principal(
         ) { Text("Enviar para a TV") }
 
         if (estado.isNotEmpty()) Text(estado, color = MaterialTheme.colorScheme.primary)
+
+        OutlinedButton(
+            onClick = perguntarTempos,
+            enabled = !ocupado,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) { Text("Quanto se viu hoje?") }
+        if (tempos.isNotEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(tempos, Modifier.padding(16.dp)) }
+        }
 
         Text(
             "Um toque envia. Toque longo para mudar ou apagar.",
