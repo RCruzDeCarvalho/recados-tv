@@ -1,7 +1,6 @@
 package pt.ricardo.recadostv
 
 import android.content.Context
-import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -15,6 +14,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -71,6 +74,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun App() {
     val prefs = LocalContext.current.getSharedPreferences("recados", Context.MODE_PRIVATE)
@@ -84,11 +88,15 @@ private fun App() {
         } ?: FRASES_INICIAIS)
     }
     var definicoes by rememberSaveable { mutableStateOf(false) }
+    var separador by rememberSaveable { mutableStateOf(0) }
     var rascunho by rememberSaveable { mutableStateOf("") }
     var estado by rememberSaveable { mutableStateOf("") }
     var tempos by rememberSaveable { mutableStateOf("") }
     var ocupado by remember { mutableStateOf(false) }
     var bloqueada by remember { mutableStateOf(prefs.getBoolean("bloqueada", false)) }
+    var regras by remember { mutableStateOf(prefs.getString("regras", null)?.let(::lerRegras)) }
+    var regrasPedidas by rememberSaveable { mutableStateOf(false) }
+    var semanas by remember { mutableStateOf(lerSemanas(prefs.getString("semanas", "[]") ?: "[]")) }
     val ambito = rememberCoroutineScope()
     val vibrar = LocalHapticFeedback.current
 
@@ -97,60 +105,66 @@ private fun App() {
         prefs.edit().putString("frases", JSONArray(novas).toString()).apply()
     }
 
-    fun mandar(texto: String, depois: () -> Unit = {}) {
+    fun marcarBloqueio(valor: Boolean) {
+        bloqueada = valor
+        prefs.edit().putBoolean("bloqueada", valor).apply()
+    }
+
+    /** Fala com o PC, um pedido de cada vez, e entrega a resposta. */
+    fun pedir(pedido: String, aoPublicar: () -> Unit = {}, aoResponder: (String) -> Unit) {
         if (ocupado) return
         ocupado = true
         estado = "A enviar…"
         ambito.launch {
-            estado = enviar(canal, texto) {
-                vibrar.performHapticFeedback(HapticFeedbackType.LongPress)
-                estado = "Enviada. À espera do PC de casa…"
-                depois()
-            }
-            ocupado = false
-        }
-    }
-
-    fun perguntarTempos() {
-        if (ocupado) return
-        ocupado = true
-        estado = "A perguntar ao PC…"
-        ambito.launch {
-            val resposta = enviar(canal, "#tempos") { estado = "À espera do PC de casa…" }
-            when {
-                resposta.startsWith("Hoje") -> {
-                    tempos = resposta
-                    estado = ""
-                }
-                // Um script antigo trata o pedido como um recado e responde sobre a TV
-                resposta.startsWith("Chegou") || resposta.startsWith("Não chegou") ->
-                    estado = "O PC ainda tem o programa antigo. Troca o tempo_apps_tv.pyw."
-                else -> estado = resposta
-            }
-            ocupado = false
-        }
-    }
-
-    fun mudarBloqueio(bloquear: Boolean) {
-        if (ocupado) return
-        ocupado = true
-        estado = if (bloquear) "A bloquear…" else "A desbloquear…"
-        ambito.launch {
-            val resposta = enviar(canal, if (bloquear) "#bloquear" else "#desbloquear") {
+            val resposta = enviar(canal, pedido) {
                 vibrar.performHapticFeedback(HapticFeedbackType.LongPress)
                 estado = "À espera do PC de casa…"
-            }
-            if (resposta.startsWith("TV ")) {
-                bloqueada = bloquear
-                prefs.edit().putBoolean("bloqueada", bloquear).apply()
-                estado = resposta
-            } else if (resposta.startsWith("Chegou") || resposta.startsWith("Não chegou")) {
-                estado = "O PC ainda tem o programa antigo. Troca o tempo_apps_tv.pyw."
-            } else {
-                estado = resposta
+                aoPublicar()
             }
             ocupado = false
+            // Um programa antigo mostra o pedido na TV como se fosse um recado
+            val antigo = pedido.startsWith("#") && pedido != "#tempos-tv" &&
+                (resposta.startsWith("Chegou") || resposta.startsWith("Não chegou"))
+            if (antigo) estado = "O PC ainda tem o programa antigo. Troca o tempo_apps_tv.pyw."
+            else aoResponder(resposta)
         }
+    }
+
+    fun mandar(texto: String, depois: () -> Unit = {}) = pedir(texto, depois) { estado = it }
+
+    fun perguntarTempos() = pedir("#tempos") {
+        if (it.startsWith("Hoje")) {
+            tempos = it
+            estado = ""
+        } else estado = it
+    }
+
+    fun mudarBloqueio(bloquear: Boolean) = pedir(if (bloquear) "#bloquear" else "#desbloquear") {
+        if (it.startsWith("TV ")) marcarBloqueio(bloquear)
+        estado = it
+    }
+
+    fun comandar(pedido: String) = pedir(pedido) { estado = it.removePrefix("OK ") }
+
+    fun falarDeRegras(pedido: String, feito: String) = pedir(pedido) {
+        if (it.startsWith("REGRAS ")) {
+            val json = it.removePrefix("REGRAS ")
+            lerRegras(json)?.let { novas ->
+                regras = novas
+                marcarBloqueio(novas.bloqueada)
+                prefs.edit().putString("regras", json).apply()
+            }
+            estado = feito
+        } else estado = it.removePrefix("OK ")
+    }
+
+    fun pedirSemanas() = pedir("#semanas") {
+        if (it.startsWith("SEMANAS ")) {
+            val json = it.removePrefix("SEMANAS ")
+            semanas = lerSemanas(json)
+            prefs.edit().putString("semanas", json).apply()
+            estado = ""
+        } else estado = it.removePrefix("OK ")
     }
 
     if (canal.isEmpty() || definicoes) {
@@ -175,22 +189,68 @@ private fun App() {
                 mandar("#frases\n$texto")
             },
         )
-    } else {
-        Principal(
-            rascunho = rascunho,
-            escrever = { rascunho = it },
-            assinatura = assinatura,
-            frases = frases,
-            mudarFrases = ::mudarFrases,
-            estado = estado,
-            ocupado = ocupado,
-            mandar = ::mandar,
-            tempos = tempos,
-            perguntarTempos = ::perguntarTempos,
-            abrirDefinicoes = { estado = ""; definicoes = true },
-            bloqueada = bloqueada,
-            mudarBloqueio = ::mudarBloqueio,
-        )
+        return
+    }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                listOf(
+                    "Recados" to Icons.Filled.Email,
+                    "Comando" to Icons.Filled.PlayArrow,
+                    "Regras" to Icons.Filled.Lock,
+                    "Histórico" to Icons.Filled.DateRange,
+                ).forEachIndexed { i, (nome, icone) ->
+                    NavigationBarItem(
+                        selected = separador == i,
+                        onClick = { separador = i; estado = "" },
+                        icon = { Icon(icone, null) },
+                        label = { Text(nome) },
+                    )
+                }
+            }
+        },
+    ) { margens ->
+        Column(Modifier.fillMaxSize().padding(margens).consumeWindowInsets(margens).imePadding()) {
+            Row(
+                Modifier.padding(start = 16.dp, end = 4.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Recados TV", Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
+                )
+                IconButton(onClick = { estado = ""; definicoes = true }) {
+                    Icon(Icons.Filled.Settings, "Definições")
+                }
+            }
+            if (estado.isNotEmpty()) {
+                Text(
+                    estado, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            when (separador) {
+                0 -> Recados(rascunho, { rascunho = it }, assinatura, frases, ::mudarFrases, ocupado, ::mandar)
+                1 -> Comando(ocupado, bloqueada, tempos, ::comandar, ::mudarBloqueio, ::perguntarTempos) {
+                    mandar("#tempos-tv")
+                }
+                2 -> {
+                    LaunchedEffect(Unit) {
+                        if (!regrasPedidas) {
+                            regrasPedidas = true
+                            falarDeRegras("#regras", "")
+                        }
+                    }
+                    Regras(
+                        regras, ocupado,
+                        ler = { falarDeRegras("#regras", "Lido do PC.") },
+                        guardar = { falarDeRegras("#regras ${it.paraJson()}", "Guardado no PC.") },
+                    )
+                }
+                else -> Historico(semanas, ocupado, ::pedirSemanas)
+            }
+        }
     }
 }
 
@@ -199,37 +259,23 @@ private fun assinar(texto: String, assinatura: String) =
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun Principal(
+private fun Recados(
     rascunho: String,
     escrever: (String) -> Unit,
     assinatura: String,
     frases: List<String>,
     mudarFrases: (List<String>) -> Unit,
-    estado: String,
     ocupado: Boolean,
     mandar: (String, () -> Unit) -> Unit,
-    tempos: String,
-    perguntarTempos: () -> Unit,
-    abrirDefinicoes: () -> Unit,
-    bloqueada: Boolean,
-    mudarBloqueio: (Boolean) -> Unit,
 ) {
-    var confirmar by rememberSaveable { mutableStateOf(false) }
     // null = fechado, -1 = nova frase, 0.. = a editar essa frase
     var editar by rememberSaveable { mutableStateOf<Int?>(null) }
     val total = if (rascunho.isBlank()) 0 else assinar(rascunho, assinatura).length
 
     Column(
-        Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "Recados TV", Modifier.weight(1f),
-                style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
-            )
-            IconButton(onClick = abrirDefinicoes) { Icon(Icons.Filled.Settings, "Definições") }
-        }
         OutlinedTextField(
             value = rascunho,
             onValueChange = escrever,
@@ -244,64 +290,6 @@ private fun Principal(
             enabled = !ocupado && rascunho.isNotBlank() && total <= MAXIMO,
             modifier = Modifier.fillMaxWidth().height(56.dp),
         ) { Text("Enviar para a TV") }
-
-        if (estado.isNotEmpty()) Text(estado, color = MaterialTheme.colorScheme.primary)
-
-        OutlinedButton(
-            onClick = perguntarTempos,
-            enabled = !ocupado,
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-        ) { Text("Quanto se viu hoje?") }
-        if (tempos.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text(tempos, Modifier.padding(16.dp)) }
-            val contexto = LocalContext.current
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { mandar("#tempos-tv") {} },
-                    enabled = !ocupado,
-                    modifier = Modifier.weight(1f).height(48.dp),
-                ) { Text("Mostrar na TV") }
-                OutlinedButton(
-                    onClick = {
-                        val envio = Intent(Intent.ACTION_SEND)
-                            .setType("text/plain")
-                            .putExtra(Intent.EXTRA_TEXT, tempos)
-                        contexto.startActivity(Intent.createChooser(envio, "Partilhar tempos"))
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp),
-                ) { Text("Partilhar") }
-            }
-        }
-
-        if (bloqueada) {
-            Button(
-                onClick = { mudarBloqueio(false) },
-                enabled = !ocupado,
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) { Text("Desbloquear TV") }
-        } else {
-            OutlinedButton(
-                onClick = { confirmar = true },
-                enabled = !ocupado,
-                modifier = Modifier.fillMaxWidth().height(48.dp),
-            ) { Text("Bloquear TV") }
-        }
-        if (confirmar) {
-            AlertDialog(
-                onDismissRequest = { confirmar = false },
-                title = { Text("Bloquear a TV?") },
-                text = { Text("A TV desliga-se e volta a desligar-se sempre que a ligarem, até desbloqueares.") },
-                confirmButton = {
-                    TextButton(onClick = { confirmar = false; mudarBloqueio(true) }) { Text("Bloquear") }
-                },
-                dismissButton = { TextButton(onClick = { confirmar = false }) { Text("Cancelar") } },
-            )
-        }
 
         Text(
             "Um toque envia. Toque longo para mudar ou apagar.",
